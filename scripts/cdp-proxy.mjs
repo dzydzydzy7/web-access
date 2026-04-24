@@ -9,6 +9,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CONFIG_FILE = path.join(ROOT, 'config.json');
+
+// --- 配置加载（支持热重载） ---
+let config = { disableClick: false };
+let configMtime = 0;
+
+function loadConfig() {
+  try {
+    const stat = fs.statSync(CONFIG_FILE);
+    if (stat.mtimeMs > configMtime) {
+      config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      configMtime = stat.mtimeMs;
+    }
+  } catch { /* 配置文件不存在或解析失败，使用默认值 */ }
+  return config;
+}
 
 const PORT = parseInt(process.env.CDP_PROXY_PORT || '3456');
 let ws = null;
@@ -330,7 +349,14 @@ const server = http.createServer(async (req, res) => {
     // /health 不需要连接 Chrome
     if (pathname === '/health') {
       const connected = ws && (ws.readyState === WS.OPEN || ws.readyState === 1);
-      res.end(JSON.stringify({ status: 'ok', connected, sessions: sessions.size, managedTabs: managedTabs.size, chromePort }));
+      res.end(JSON.stringify({
+        status: 'ok',
+        connected,
+        sessions: sessions.size,
+        managedTabs: managedTabs.size,
+        chromePort,
+        disableClick: loadConfig().disableClick
+      }));
       return;
     }
 
@@ -393,6 +419,17 @@ const server = http.createServer(async (req, res) => {
       const sid = await ensureSession(q.target);
       const body = await readBody(req);
       const expr = body || q.expr || 'document.title';
+
+      // 检查是否禁止点击
+      if (loadConfig().disableClick) {
+        const clickPatterns = [/\.click\s*\(/, /\[['"]click['"]\]\s*\(/, /dispatchEvent\s*\([^)]*click/i];
+        if (clickPatterns.some(p => p.test(expr))) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ error: '点击操作已被禁止（disableClick=true）' }));
+          return;
+        }
+      }
+
       const resp = await sendCDP('Runtime.evaluate', {
         expression: expr,
         returnByValue: true,
@@ -411,6 +448,13 @@ const server = http.createServer(async (req, res) => {
     // POST /click?target=xxx - 点击（body 为 CSS 选择器）
     // POST /click?target=xxx — JS 层面点击（简单快速，覆盖大多数场景）
     else if (pathname === '/click') {
+      // 检查是否禁止点击
+      if (loadConfig().disableClick) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({ error: '点击操作已被禁止（disableClick=true）' }));
+        return;
+      }
+
       const sid = await ensureSession(q.target);
       const selector = await readBody(req);
       if (!selector) {
@@ -446,6 +490,13 @@ const server = http.createServer(async (req, res) => {
 
     // POST /clickAt?target=xxx — CDP 浏览器级真实鼠标点击（算用户手势，能触发文件对话框、绕过反自动化检测）
     else if (pathname === '/clickAt') {
+      // 检查是否禁止点击
+      if (loadConfig().disableClick) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({ error: '点击操作已被禁止（disableClick=true）' }));
+        return;
+      }
+
       const sid = await ensureSession(q.target);
       const selector = await readBody(req);
       if (!selector) {

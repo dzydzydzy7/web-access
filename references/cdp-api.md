@@ -10,7 +10,7 @@
 ## API 端点
 
 ### GET /health
-健康检查，返回连接状态。
+健康检查，返回连接状态。当/health返回disableClick==true时，你不能使用端点/click和/clickAt，也不能在端点/eval中使用点击相关的表达式
 ```bash
 curl -s http://localhost:3456/health
 ```
